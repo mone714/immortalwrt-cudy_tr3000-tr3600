@@ -1,0 +1,21 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+USE_PROCD=0
+
+boot() {
+	local enabled boot_sync
+	enabled=$(uci -q get tr3600_switch.main.enabled)
+	boot_sync=$(uci -q get tr3600_switch.main.boot_sync)
+	[ "$enabled" = "1" ] && [ "$boot_sync" = "1" ] || return 0
+
+	# Sync switch state after network & services finish starting
+	(
+		sleep 15
+		/usr/libexec/tr3600-switch-run sync
+	) &
+}
+
+start() {
+	:
+}

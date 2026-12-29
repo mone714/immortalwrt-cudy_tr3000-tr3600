@@ -1,0 +1,13 @@
+{
+	"admin/system/tr3600_switch": {
+		"title": "机身开关控制",
+		"order": 62,
+		"action": {
+			"type": "view",
+			"path": "system/tr3600-switch"
+		},
+		"depends": {
+			"acl": [ "luci-app-tr3600-switch" ]
+		}
+	}
+}

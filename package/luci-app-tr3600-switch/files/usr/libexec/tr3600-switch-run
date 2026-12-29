@@ -1,0 +1,179 @@
+#!/bin/sh
+# TR3600 / TR3000 physical slide switch action runner
+
+MODE="$1"
+[ -n "$MODE" ] || exit 1
+
+detect_proxy_service() {
+	local pref
+	pref=$(uci -q get tr3600_switch.main.proxy_service)
+	if [ -n "$pref" ] && [ "$pref" != "auto" ] && [ -x "/etc/init.d/$pref" ]; then
+		echo "$pref"
+		return 0
+	fi
+	for svc in nikki homeproxy openclash passwall2 passwall mihomo; do
+		if [ -x "/etc/init.d/$svc" ]; then
+			echo "$svc"
+			return 0
+		fi
+	done
+	return 1
+}
+
+detect_led() {
+	local pref
+	pref=$(uci -q get tr3600_switch.main.led_name)
+	if [ -n "$pref" ] && [ "$pref" != "auto" ] && [ -w "/sys/class/leds/$pref/brightness" ]; then
+		echo "/sys/class/leds/$pref/brightness"
+		return 0
+	fi
+	for candidate in red:status amber:status blue:status white:status; do
+		if [ -w "/sys/class/leds/$candidate/brightness" ]; then
+			echo "/sys/class/leds/$candidate/brightness"
+			return 0
+		fi
+	done
+	for f in /sys/class/leds/*/brightness; do
+		[ -w "$f" ] && echo "$f" && return 0
+	done
+	return 1
+}
+
+blink_led() {
+	local led_fb led orig
+	led_fb=$(uci -q get tr3600_switch.main.led_feedback)
+	[ "$led_fb" = "1" ] || return 0
+	led=$(detect_led) || return 0
+	orig=$(cat "$led" 2>/dev/null)
+	echo 1 > "$led" 2>/dev/null
+	sleep 1
+	echo 0 > "$led" 2>/dev/null
+	[ -n "$orig" ] && echo "$orig" > "$led" 2>/dev/null
+}
+
+clash_set_mode() {
+	local target_mode="$1"
+	local api_url secret
+	api_url=$(uci -q get tr3600_switch.main.clash_api_url)
+	[ -n "$api_url" ] || api_url="http://127.0.0.1:9090"
+	secret=$(uci -q get tr3600_switch.main.clash_api_secret)
+	if [ -n "$secret" ]; then
+		curl -s -m 3 -X PATCH \
+			-H 'Content-Type: application/json' \
+			-H "Authorization: Bearer $secret" \
+			-d "{\"mode\":\"$target_mode\"}" \
+			"${api_url%/}/configs" >/dev/null 2>&1
+	else
+		curl -s -m 3 -X PATCH \
+			-H 'Content-Type: application/json' \
+			-d "{\"mode\":\"$target_mode\"}" \
+			"${api_url%/}/configs" >/dev/null 2>&1
+	fi
+}
+
+wifi_set_state() {
+	local target_band="$1"
+	local disabled_val="$2"
+	local sec band
+	for sec in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+		band=$(uci -q get "wireless.$sec.band")
+		if [ "$target_band" = "all" ] || [ "$band" = "$target_band" ]; then
+			uci set "wireless.$sec.disabled=$disabled_val"
+		fi
+	done
+	uci commit wireless
+	wifi reload >/dev/null 2>&1 &
+}
+
+set_cpu_governor() {
+	local gov="$1"
+	for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+		[ -w "$g" ] && echo "$gov" > "$g" 2>/dev/null
+	done
+}
+
+read_switch_position() {
+	local line
+	line=$(grep -E '\|(mode|switch|vpn)[[:space:]]*\)' /sys/kernel/debug/gpio 2>/dev/null | head -n 1)
+	if echo "$line" | grep -q 'ACTIVE LOW'; then
+		echo "$line" | grep -q ' in  *lo' && echo "on" || echo "off"
+	else
+		echo "$line" | grep -q ' in  *hi' && echo "on" || echo "off"
+	fi
+}
+
+if [ "$MODE" = "sync" ]; then
+	MODE=$(read_switch_position)
+	logger -t tr3600-switch "Boot sync detected switch position: $MODE"
+fi
+
+case "$MODE" in
+	on)
+		ACT=$(uci -q get tr3600_switch.main.on_action)
+		;;
+	off)
+		ACT=$(uci -q get tr3600_switch.main.off_action)
+		;;
+	*)
+		exit 1
+		;;
+esac
+
+logger -t tr3600-switch "Switch [$MODE] -> action: $ACT"
+
+case "$ACT" in
+	custom:*)
+		SEC="${ACT#custom:}"
+		CUSTOM_NAME=$(uci -q get "tr3600_switch.$SEC.name")
+		CUSTOM_SCRIPT=$(uci -q get "tr3600_switch.$SEC.script")
+		if [ -n "$CUSTOM_SCRIPT" ]; then
+			logger -t tr3600-switch "Running custom script [$CUSTOM_NAME] ($SEC)"
+			sh -c "$CUSTOM_SCRIPT" >/dev/null 2>&1 &
+		fi
+		;;
+	clash_rule)
+		clash_set_mode "rule"
+		;;
+	clash_direct)
+		clash_set_mode "direct"
+		;;
+	clash_global)
+		clash_set_mode "global"
+		;;
+	proxy_start)
+		SVC=$(detect_proxy_service) && "/etc/init.d/$SVC" start >/dev/null 2>&1 &
+		;;
+	proxy_stop)
+		SVC=$(detect_proxy_service) && "/etc/init.d/$SVC" stop >/dev/null 2>&1 &
+		;;
+	wifi_all_on)
+		wifi_set_state "all" "0"
+		;;
+	wifi_all_off)
+		wifi_set_state "all" "1"
+		;;
+	wifi_5g_on)
+		wifi_set_state "5g" "0"
+		;;
+	wifi_5g_off)
+		wifi_set_state "5g" "1"
+		;;
+	tailscale_up)
+		command -v tailscale >/dev/null 2>&1 && tailscale up >/dev/null 2>&1 &
+		;;
+	tailscale_down)
+		command -v tailscale >/dev/null 2>&1 && tailscale down >/dev/null 2>&1 &
+		;;
+	cpu_perf)
+		set_cpu_governor "performance"
+		;;
+	cpu_schedutil)
+		set_cpu_governor "schedutil"
+		;;
+	none|"")
+		exit 0
+		;;
+esac
+
+blink_led &
+exit 0

@@ -1,0 +1,15 @@
+#!/bin/sh
+
+ENABLED=$(uci -q get tr3600_switch.main.enabled)
+[ "$ENABLED" = "1" ] || exit 0
+
+case "$ACTION" in
+	pressed)
+		/usr/libexec/tr3600-switch-run on
+		;;
+	released)
+		/usr/libexec/tr3600-switch-run off
+		;;
+esac
+
+exit 0

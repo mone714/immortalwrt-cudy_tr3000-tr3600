@@ -1,0 +1,18 @@
+{
+	"luci-app-tr3600-switch": {
+		"description": "Configure physical slide switch (BTN_0) on Cudy TR3600 / TR3000",
+		"read": {
+			"uci": [ "tr3600_switch" ],
+			"file": {
+				"/sys/kernel/debug/gpio": [ "read" ],
+				"/sys/class/leds": [ "list" ]
+			}
+		},
+		"write": {
+			"uci": [ "tr3600_switch" ],
+			"file": {
+				"/usr/libexec/tr3600-switch-run": [ "exec" ]
+			}
+		}
+	}
+}
